@@ -41,11 +41,11 @@ def register_customer(
         )
 
     existing_role = claims.get("role")
-    if existing_role == UserRole.STAFF.value:
+    if existing_role in {UserRole.STAFF.value, UserRole.REVIEWER.value}:
         raise AppError(
             status.HTTP_409_CONFLICT,
             "account_already_registered",
-            "This account is already registered as staff.",
+            "This account already has a reviewer or staff role.",
         )
     if existing_role not in {None, UserRole.CUSTOMER.value}:
         raise AppError(

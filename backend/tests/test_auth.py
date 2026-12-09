@@ -26,6 +26,28 @@ def test_me_returns_staff_profile_and_role(client, token_decoder):
     assert response.json()["role"] == "staff"
 
 
+def test_reviewer_uses_review_routes_but_not_customer_routes(client, token_decoder):
+    profile = client.get("/me", headers=auth_header("reviewer-token"))
+    allowed = client.get("/_test/staff", headers=auth_header("reviewer-token"))
+    denied = client.get("/_test/customer", headers=auth_header("reviewer-token"))
+
+    assert profile.status_code == 200
+    assert profile.json()["role"] == "reviewer"
+    assert allowed.status_code == 200
+    assert denied.status_code == 403
+
+
+def test_reviewer_cannot_self_register_as_customer(client, token_decoder):
+    response = client.post(
+        "/auth/register",
+        headers=auth_header("reviewer-token"),
+        json={"name": "Demo Reviewer", "preferredLanguage": "en"},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "account_already_registered"
+
+
 def test_missing_token_returns_401_in_standard_format(client):
     response = client.get("/me")
 

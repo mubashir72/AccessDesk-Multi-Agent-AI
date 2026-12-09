@@ -9,6 +9,7 @@ from app.schemas import DraftFields, DraftStage
 from app.services.drafts import (
     add_message,
     create_draft,
+    get_active_draft,
     get_draft,
     set_draft_stage,
     update_draft_fields,
@@ -16,6 +17,7 @@ from app.services.drafts import (
 from app.services.events import list_case_events, list_draft_events, log_event
 from app.services.orders import get_order
 from tests.auth_helpers import auth_header
+from tests.case_helpers import build_complete_draft
 from tests.fakes import FakeQuery
 
 
@@ -102,6 +104,61 @@ def test_get_draft_service_hides_another_customers_draft(database):
         get_draft(database, draft.draft_id, "demo-customer-1")
 
     assert error.value.status_code == 404
+
+
+def test_active_draft_restores_messages_checklist_and_confirmation_preview(
+    client, database, token_decoder
+):
+    draft = build_complete_draft(database)
+    set_draft_stage(database, draft.draft_id, draft.customer_uid, DraftStage.AWAIT_CONFIRM)
+    add_message(
+        database,
+        draft.draft_id,
+        draft.customer_uid,
+        actor="customer",
+        text="The headphones arrived broken.",
+    )
+    add_message(
+        database,
+        draft.draft_id,
+        draft.customer_uid,
+        actor="assistant",
+        text="I can prepare a replacement request.",
+    )
+    before = len(database.documents)
+
+    response = client.get("/drafts/active", headers=auth_header("customer-token"))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["draftId"] == draft.draft_id
+    assert body["orderId"] == draft.order_id
+    assert [item["text"] for item in body["messages"]] == [
+        "The headphones arrived broken.",
+        "I can prepare a replacement request.",
+    ]
+    assert all(item["done"] for item in body["checklist"])
+    assert body["preview"]["attachments"][0]["filename"] == "damage.png"
+    assert body["attachments"][0]["filename"] == "damage.png"
+    assert len(database.documents) == before
+
+
+def test_active_draft_is_scoped_to_customer_and_excludes_submitted(
+    client, database, token_decoder
+):
+    other = create_draft(database, "demo-customer-2")
+    assert client.get(
+        "/drafts/active", headers=auth_header("customer-token")
+    ).json() is None
+
+    own = create_draft(database, "demo-customer-1")
+    assert get_active_draft(database, "demo-customer-1").draft_id == own.draft_id
+    set_draft_stage(database, own.draft_id, own.customer_uid, DraftStage.SUBMITTED)
+
+    assert client.get(
+        "/drafts/active", headers=auth_header("customer-token")
+    ).json() is None
+    assert get_active_draft(database, "demo-customer-2").draft_id == other.draft_id
 
 
 def test_events_are_returned_in_created_order(database, monkeypatch):

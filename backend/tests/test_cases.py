@@ -55,6 +55,30 @@ def test_confirmed_submit_creates_committed_case_and_tracking_number(
     assert detail.json()["attachments"][0]["filename"] == "damage.png"
 
 
+def test_confirmed_request_moves_from_active_draft_to_my_cases(
+    client, database, token_decoder
+):
+    draft = build_complete_draft(database)
+    before = client.get("/drafts/active", headers=auth_header("customer-token"))
+    assert before.status_code == 200
+    assert before.json()["draftId"] == draft.draft_id
+
+    submitted = client.post(
+        f"/drafts/{draft.draft_id}/submit",
+        headers=auth_header("customer-token"),
+        json={"idempotencyKey": "request-persistence", "confirmed": True},
+    )
+    assert submitted.status_code == 200
+
+    active = client.get("/drafts/active", headers=auth_header("customer-token"))
+    cases = client.get("/cases", headers=auth_header("customer-token"))
+    assert active.json() is None
+    assert cases.status_code == 200
+    assert [item["caseId"] for item in cases.json()] == [
+        submitted.json()["caseId"]
+    ]
+
+
 def test_submit_without_confirmation_is_rejected_without_writes(
     client, database, token_decoder
 ):
@@ -156,6 +180,30 @@ def test_ten_simultaneous_identical_submits_create_exactly_one_case(database):
     ] == 1
 
 
+def test_automatic_case_creation_is_idempotent_without_customer_confirmation(database):
+    draft = build_complete_draft(database)
+    database.collection("drafts").document(draft.draft_id).update(
+        {"attachmentIds": []}
+    )
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        results = list(
+            pool.map(
+                lambda _: create_support_case(
+                    database,
+                    draft,
+                    f"automatic:{draft.draft_id}",
+                    confirmed=False,
+                    automatic=True,
+                ),
+                range(10),
+            )
+        )
+
+    assert len({case.case_id for case in results}) == 1
+    assert len(database.collection("cases").stream()) == 1
+
+
 def test_customer_case_routes_enforce_ownership(client, database, token_decoder):
     own_case = build_case(database, idempotency_key="own-request")
     other_case = build_case(
@@ -186,6 +234,152 @@ def test_customer_cannot_call_staff_case_routes(client, database, token_decoder)
 
     assert response.status_code == 403
     assert response.json()["code"] == "staff_required"
+
+
+def test_reviewer_can_see_comment_and_request_information(
+    client, database, token_decoder
+):
+    case = build_case(database)
+    reviewer = auth_header("reviewer-token")
+
+    listing = client.get("/staff/cases", headers=reviewer)
+    comment = client.post(
+        f"/staff/cases/{case.case_id}/comments",
+        headers=reviewer,
+        json={"comment": "Photo shows a cracked ear cup."},
+    )
+    started = client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Under Review"},
+    )
+    requested = client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Needs Information", "infoRequest": "Please show the serial number."},
+    )
+    denied = client.post(
+        f"/staff/cases/{case.case_id}/comments",
+        headers=auth_header("customer-token"),
+        json={"comment": "I should not write this."},
+    )
+
+    assert listing.status_code == 200
+    assert listing.json()[0]["caseId"] == case.case_id
+    assert comment.status_code == 200
+    assert any(event["outcome"] == "Photo shows a cracked ear cup." for event in comment.json()["events"])
+    assert started.status_code == 200
+    assert requested.json()["status"] == "Needs Information"
+    assert denied.status_code == 403
+
+
+def test_reviewer_cannot_approve_automatic_case_without_image(
+    client, database, token_decoder
+):
+    draft = build_complete_draft(database)
+    database.collection("drafts").document(draft.draft_id).update(
+        {"attachmentIds": []}
+    )
+    case = create_support_case(
+        database,
+        draft,
+        "automatic-case-test",
+        confirmed=False,
+        automatic=True,
+    )
+    reviewer = auth_header("reviewer-token")
+    client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Under Review"},
+    )
+
+    denied = client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Approved"},
+    )
+    declined = client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Declined", "note": "No image evidence was supplied."},
+    )
+
+    assert denied.status_code == 422
+    assert denied.json()["code"] == "incomplete_request"
+    assert declined.status_code == 200
+
+
+def test_new_image_is_attached_to_auto_case_and_reviewer_can_approve(
+    client, database, token_decoder
+):
+    draft = build_complete_draft(database)
+    database.collection("drafts").document(draft.draft_id).update(
+        {"attachmentIds": []}
+    )
+    case = create_support_case(
+        database, draft, "automatic-with-image", confirmed=False, automatic=True
+    )
+    uploaded = client.post(
+        f"/drafts/{draft.draft_id}/attachments",
+        headers=auth_header("customer-token"),
+        files={
+            "file": (
+                "new-damage.png",
+                b"\x89PNG\r\n\x1a\n" + b"new-image-bytes",
+                "image/png",
+            )
+        },
+    )
+    assert uploaded.status_code == 201
+    attachment_id = uploaded.json()["attachmentId"]
+    detail = client.get(
+        f"/staff/cases/{case.case_id}", headers=auth_header("reviewer-token")
+    )
+    evidence = client.get(
+        f"/files/{attachment_id}", headers=auth_header("reviewer-token")
+    )
+    reviewer = auth_header("reviewer-token")
+    client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Under Review"},
+    )
+    approved = client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Approved"},
+    )
+
+    assert detail.json()["attachments"][0]["attachmentId"] == attachment_id
+    assert evidence.status_code == 200
+    assert evidence.content.endswith(b"new-image-bytes")
+    assert approved.status_code == 200
+
+
+def test_reviewer_cannot_approve_undelivered_order(client, database, token_decoder):
+    draft = build_complete_draft(database)
+    database.collection("orders").document(draft.order_id).update(
+        {"status": "Processing", "deliveredAt": None}
+    )
+    case = create_support_case(
+        database, draft, "automatic-undelivered", confirmed=False, automatic=True
+    )
+    reviewer = auth_header("reviewer-token")
+    client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Under Review"},
+    )
+
+    response = client.patch(
+        f"/staff/cases/{case.case_id}/status",
+        headers=reviewer,
+        json={"status": "Approved"},
+    )
+
+    assert response.status_code == 422
+    assert "delivered order" in response.json()["message"]
 
 
 def test_every_illegal_staff_transition_is_rejected():

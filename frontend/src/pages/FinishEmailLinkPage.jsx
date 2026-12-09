@@ -10,6 +10,7 @@ import {
   savedEmailForLink,
   validateEmail,
 } from "../services/auth"
+import { roleHome } from "../services/roleRouting"
 
 export default function FinishEmailLinkPage() {
   const auth = useAuth()
@@ -31,13 +32,9 @@ export default function FinishEmailLinkPage() {
         window.location.href,
       )
       if (session?.profile?.role)
-        navigate(
-          safeReturnTo(
-            returnTo,
-            session.profile.role === "staff" ? "/staff" : "/support",
-          ),
-          { replace: true },
-        )
+        navigate(safeReturnTo(returnTo, roleHome(session.profile.role)), {
+          replace: true,
+        })
     } catch (failure) {
       setError(authErrorMessage(failure))
     } finally {

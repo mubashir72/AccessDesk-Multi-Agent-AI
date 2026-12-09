@@ -28,7 +28,7 @@ export function normalizeCase(item) {
     evidence:
       item.evidence ||
       item.attachments?.map((attachment) => attachment.filename),
-    resolution: item.resolution || "Replacement",
+    resolution: item.resolution || item.requestedResolution || "Not provided",
     staffRequest: item.staffRequest || item.infoRequest,
     submittedAt: createdAt
       ? new Intl.DateTimeFormat("en", { dateStyle: "long" }).format(
@@ -98,6 +98,19 @@ async function mockRequest(path, options) {
           ? payload.infoRequest?.trim()
           : null
       Object.assign(item, updated)
+      return normalizeCase(item)
+    }
+    if (parts[3] === "comments" && options.method === "POST") {
+      const payload = JSON.parse(options.body)
+      item.events = [
+        ...(item.events || []),
+        {
+          actor: "Reviewer",
+          action: "added comment",
+          outcome: payload.comment,
+          at: new Date().toISOString(),
+        },
+      ]
       return normalizeCase(item)
     }
     return normalizeCase(item)
@@ -235,9 +248,17 @@ export const api = {
         body: JSON.stringify(payload),
       }),
     ),
+  addCaseComment: async (caseId, comment) =>
+    normalizeCase(
+      await request(`/staff/cases/${encodeURIComponent(caseId)}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ comment }),
+      }),
+    ),
   downloadAttachment: (attachmentId) =>
     requestFile(`/files/${encodeURIComponent(attachmentId)}`),
   getDraft: (draftId) => request(`/drafts/${encodeURIComponent(draftId)}`),
+  getActiveDraft: () => request("/drafts/active"),
   getScenario: (scenario) => {
     if (!isMockMode) {
       throw new ApiError(

@@ -14,6 +14,14 @@ STAFF_CLAIMS = {
     "preferredLanguage": "en",
 }
 
+REVIEWER_CLAIMS = {
+    "uid": "demo-reviewer-1",
+    "name": "Demo Reviewer",
+    "email": "reviewer@demo.accessdesk.app",
+    "role": "reviewer",
+    "preferredLanguage": "en",
+}
+
 OTHER_CUSTOMER_CLAIMS = {
     "uid": "demo-customer-2",
     "name": "Daniel Lee",

@@ -88,6 +88,7 @@ def test_reset_seed_creates_users_claims_and_orders(monkeypatch):
     settings = Settings(
         firebase_project_id="accessdesk-test",
         seed_user_password="safe-demo-password",
+        seed_reviewer_password="separate-reviewer-password",
         _env_file=None,
     )
     seed_module.seed(settings, reset=True)
@@ -95,10 +96,13 @@ def test_reset_seed_creates_users_claims_and_orders(monkeypatch):
     user_writes = [write for write in database.writes if write[0] == "users"]
     order_writes = [write for write in database.writes if write[0] == "orders"]
     assert database.reset_collections == list(APPLICATION_COLLECTIONS)
-    assert len(created_users) == 4
-    assert len(user_writes) == 4
+    assert len(created_users) == 5
+    assert next(user for user in created_users if user["uid"] == "demo-reviewer-1")[
+        "password"
+    ] == "separate-reviewer-password"
+    assert len(user_writes) == 5
     assert len(order_writes) == 20
-    assert {value["role"] for _, value in claims} == {"customer", "staff"}
+    assert {value["role"] for _, value in claims} == {"customer", "staff", "reviewer"}
     assert all(write[2]["fictional"] is True for write in order_writes)
 
 
@@ -107,3 +111,59 @@ def test_seed_rejects_missing_demo_password_before_contacting_firebase():
 
     with pytest.raises(ValueError, match="SEED_USER_PASSWORD"):
         seed_module.seed(settings, reset=False)
+
+
+def test_reviewer_only_seed_requires_separate_password_before_firebase():
+    settings = Settings(firebase_project_id="accessdesk-test", _env_file=None)
+
+    with pytest.raises(ValueError, match="SEED_REVIEWER_PASSWORD"):
+        seed_module.seed(settings, reset=False, reviewer_only=True)
+
+
+def test_seed_rejects_shared_password_before_firebase():
+    settings = Settings(
+        firebase_project_id="accessdesk-test",
+        seed_user_password="shared-demo-password",
+        seed_reviewer_password="shared-demo-password",
+        _env_file=None,
+    )
+
+    with pytest.raises(ValueError, match="must differ"):
+        seed_module.seed(settings, reset=False, reviewer_only=True)
+
+
+def test_reviewer_only_seed_preserves_existing_orders_and_users(monkeypatch):
+    database = FakeDatabase()
+    created_users = []
+    claims = []
+    monkeypatch.setattr(seed_module, "get_firestore_client", lambda _: database)
+    monkeypatch.setattr(seed_module, "get_firebase_app", lambda *_: object())
+    monkeypatch.setattr(
+        seed_module.auth,
+        "get_user",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(UserNotFoundError("missing")),
+    )
+    monkeypatch.setattr(
+        seed_module.auth,
+        "create_user",
+        lambda **kwargs: created_users.append(kwargs),
+    )
+    monkeypatch.setattr(
+        seed_module.auth,
+        "set_custom_user_claims",
+        lambda uid, value, **_kwargs: claims.append((uid, value)),
+    )
+    settings = Settings(
+        firebase_project_id="accessdesk-test",
+        seed_user_password="safe-demo-password",
+        seed_reviewer_password="separate-reviewer-password",
+        _env_file=None,
+    )
+
+    seed_module.seed(settings, reset=False, reviewer_only=True)
+
+    assert [item["uid"] for item in created_users] == ["demo-reviewer-1"]
+    assert created_users[0]["password"] == "separate-reviewer-password"
+    assert claims[0][1]["role"] == "reviewer"
+    assert [collection for collection, _, _ in database.writes] == ["users"]
+    assert database.reset_collections == []

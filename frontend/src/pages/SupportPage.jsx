@@ -24,7 +24,6 @@ const scenarios = [
   { id: "repeat", label: "S3 Repeat" },
   { id: "late", label: "S4 Late" },
 ]
-const savedDraftKey = "accessdesk-active-draft"
 export default function SupportPage() {
   const navigate = useNavigate()
   const fileRef = useRef(null)
@@ -52,50 +51,48 @@ export default function SupportPage() {
     submissionKeyRef.current = ""
     try {
       const orderList = await api.getOrders()
-      const savedDraftId = isMockMode
-        ? ""
-        : sessionStorage.getItem(savedDraftKey)
       const response = isMockMode
         ? await api.getScenario(nextScenario)
-        : savedDraftId
-          ? await api.getDraft(savedDraftId)
-          : null
+        : await api.getActiveDraft()
       setData(response)
       setOrders(orderList)
       setOrderId(
-        response?.preview?.orderId ||
+        response?.orderId ||
+          response?.preview?.orderId ||
           response?.fields?.orderId ||
           orderList[0]?.id ||
           "",
       )
+      const restoredMessages =
+        response?.messages?.map((item) => ({
+          role: item.actor === "customer" ? "user" : "assistant",
+          text: item.text,
+        })) || []
       setMessages(
-        response?.reply
-          ? [
-              {
-                role: "assistant",
-                text: response.reply,
-                citations: response.citations,
-              },
-            ]
-          : response?.draftId
+        restoredMessages.length > 0
+          ? restoredMessages
+          : response?.reply
             ? [
                 {
                   role: "assistant",
-                  text: "Your saved request is ready. Continue where you left off.",
+                  text: response.reply,
+                  citations: response.citations,
                 },
               ]
             : [],
       )
       setFiles(
-        response?.preview?.attachments?.map((attachment) => ({
-          name:
-            typeof attachment === "string" ? attachment : attachment.filename,
-          attachmentId:
-            typeof attachment === "string"
-              ? undefined
-              : attachment.attachmentId,
-          demo: isMockMode,
-        })) || [],
+        (response?.attachments || response?.preview?.attachments)?.map(
+          (attachment) => ({
+            name:
+              typeof attachment === "string" ? attachment : attachment.filename,
+            attachmentId:
+              typeof attachment === "string"
+                ? undefined
+                : attachment.attachmentId,
+            demo: isMockMode,
+          }),
+        ) || [],
       )
     } catch (requestError) {
       setError(
@@ -150,7 +147,11 @@ export default function SupportPage() {
             ? "busy"
             : scenario,
       })
-      if (!isMockMode) sessionStorage.setItem(savedDraftKey, response.draftId)
+      if (!data?.existingCase && response.existingCase) {
+        setToast(
+          `Request ${response.existingCase.trackingNo} sent to reviewers.`,
+        )
+      }
       setData(response)
       setMessages((current) => [
         ...current,
@@ -161,6 +162,14 @@ export default function SupportPage() {
         },
       ])
     } catch (requestError) {
+      if (!isMockMode && !data?.draftId) {
+        try {
+          const saved = await api.getActiveDraft()
+          if (saved) setData(saved)
+        } catch {
+          // Keep the original chat error visible if recovery is unavailable.
+        }
+      }
       setError(
         requestError.code === "llm_busy"
           ? "The assistant is busy. Your draft is saved. Try again."
@@ -201,7 +210,6 @@ export default function SupportPage() {
       const key = submissionKeyRef.current || crypto.randomUUID()
       submissionKeyRef.current = key
       const result = await api.submitCase(data.draftId, key)
-      if (!isMockMode) sessionStorage.removeItem(savedDraftKey)
       setTrackingNo(result.trackingNo)
       setData((current) => ({
         ...current,
@@ -353,7 +361,7 @@ export default function SupportPage() {
               <Card>
                 <p className="text-lg font-semibold">What we still need</p>
                 <p className="mt-1 mb-5 text-sm text-slate-600 dark:text-stone-400">
-                  Complete each item before submitting.
+                  Add these details so a reviewer can make a decision.
                 </p>
                 <Checklist items={visibleChecklist} />
                 <div className="mt-5 border-t border-slate-200 pt-5 dark:border-stone-700">
@@ -418,7 +426,7 @@ export default function SupportPage() {
               {data.existingCase && (
                 <Card>
                   <p className="text-sm font-medium text-slate-500 dark:text-stone-400">
-                    Existing case
+                    Tracked request
                   </p>
                   <div className="mt-2 flex items-center justify-between gap-3">
                     <p className="text-xl font-bold">
@@ -426,6 +434,10 @@ export default function SupportPage() {
                     </p>
                     <StatusBadge status={data.existingCase.status} />
                   </div>
+                  <p className="mt-3 text-sm text-slate-600 dark:text-stone-400">
+                    Your issue was sent to reviewers automatically. You can keep
+                    adding details or evidence while they review it.
+                  </p>
                   <Button
                     variant="secondary"
                     className="mt-5 w-full"
@@ -435,51 +447,54 @@ export default function SupportPage() {
                   </Button>
                 </Card>
               )}
-              {complete && data.preview && !trackingNo && (
-                <Card>
-                  <p className="text-lg font-semibold">Request preview</p>
-                  <dl className="mt-4 space-y-3 text-sm">
-                    {[
-                      [
-                        "Order",
-                        `${data.preview.orderId} · ${data.preview.product}`,
-                      ],
-                      ["Issue", data.preview.issue],
-                      ["Your statement", data.preview.statement],
-                      [
-                        "Evidence",
-                        files.map((file) => file.name).join(", ") || "None",
-                      ],
-                      ["Resolution", data.preview.resolution],
-                      ["Window", data.preview.window],
-                    ].map(([label, value]) => (
-                      <div
-                        key={label}
-                        className="grid gap-1 sm:grid-cols-[7rem_1fr]"
-                      >
-                        <dt className="text-slate-500 dark:text-stone-400">
-                          {label}
-                        </dt>
-                        <dd className="font-medium text-slate-800 dark:text-stone-200">
-                          {value}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                  <Button
-                    className="mt-5 w-full"
-                    loading={submitting}
-                    disabled={submitting}
-                    onClick={submit}
-                  >
-                    Confirm and submit
-                  </Button>
-                  <p className="mt-2 text-center text-xs text-slate-500 dark:text-stone-400">
-                    Staff will review your request. Submission does not mean
-                    approval.
-                  </p>
-                </Card>
-              )}
+              {complete &&
+                data.preview &&
+                !trackingNo &&
+                !data.existingCase && (
+                  <Card>
+                    <p className="text-lg font-semibold">Request preview</p>
+                    <dl className="mt-4 space-y-3 text-sm">
+                      {[
+                        [
+                          "Order",
+                          `${data.preview.orderId} · ${data.preview.product}`,
+                        ],
+                        ["Issue", data.preview.issue],
+                        ["Your statement", data.preview.statement],
+                        [
+                          "Evidence",
+                          files.map((file) => file.name).join(", ") || "None",
+                        ],
+                        ["Resolution", data.preview.resolution],
+                        ["Window", data.preview.window],
+                      ].map(([label, value]) => (
+                        <div
+                          key={label}
+                          className="grid gap-1 sm:grid-cols-[7rem_1fr]"
+                        >
+                          <dt className="text-slate-500 dark:text-stone-400">
+                            {label}
+                          </dt>
+                          <dd className="font-medium text-slate-800 dark:text-stone-200">
+                            {value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                    <Button
+                      className="mt-5 w-full"
+                      loading={submitting}
+                      disabled={submitting}
+                      onClick={submit}
+                    >
+                      Confirm and submit
+                    </Button>
+                    <p className="mt-2 text-center text-xs text-slate-500 dark:text-stone-400">
+                      Staff will review your request. Submission does not mean
+                      approval.
+                    </p>
+                  </Card>
+                )}
               {trackingNo && (
                 <Card className="border-emerald-200 dark:border-emerald-400/30">
                   <div className="flex size-10 items-center justify-center rounded-full bg-emerald-100 font-bold text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300">

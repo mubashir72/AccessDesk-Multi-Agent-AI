@@ -8,6 +8,7 @@ import {
   validateEmail,
   validatePassword,
 } from "../services/auth"
+import { roleHome } from "../services/roleRouting"
 
 export default function LoginPage({ mode = "signin" }) {
   const auth = useAuth()
@@ -44,13 +45,9 @@ export default function LoginPage({ mode = "signin" }) {
 
   function destination(session) {
     if (!session?.profile?.role) return
-    navigate(
-      safeReturnTo(
-        returnTo,
-        session.profile.role === "staff" ? "/staff" : "/support",
-      ),
-      { replace: true },
-    )
+    navigate(safeReturnTo(returnTo, roleHome(session.profile.role)), {
+      replace: true,
+    })
   }
 
   async function submit(event) {

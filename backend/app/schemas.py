@@ -36,6 +36,7 @@ class AppModel(BaseModel):
 class UserRole(StrEnum):
     CUSTOMER = "customer"
     STAFF = "staff"
+    REVIEWER = "reviewer"
 
 
 class PreferredLanguage(StrEnum):
@@ -115,6 +116,7 @@ class Draft(AppModel):
     draft_id: NonEmptyText
     customer_uid: NonEmptyText
     order_id: str | None = None
+    case_id: str | None = None
     stage: DraftStage = DraftStage.INTAKE
     fields: DraftFields = Field(default_factory=DraftFields)
     missing: list[str] = Field(default_factory=list)
@@ -139,6 +141,9 @@ class Attachment(AppModel):
     draft_id: str | None = None
     case_id: str | None = None
     path: NonEmptyText
+    storage: Literal["local", "firestore"] = "local"
+    chunk_count: int = Field(default=0, ge=0, le=11)
+    sha256: str | None = None
     filename: NonEmptyText
     mime: NonEmptyText
     size: int = Field(ge=0)
@@ -190,6 +195,7 @@ class IntakeResult(AppModel):
 
     language: PreferredLanguage
     order_id: str | None = None
+    case_id: str | None = None
     issue_type: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=4_000)
     resolution: str | None = Field(default=None, max_length=200)
@@ -274,6 +280,7 @@ class ChatRequest(AppModel):
 
 class ChatResponse(AppModel):
     draft_id: NonEmptyText
+    order_id: str | None = None
     stage: DraftStage
     reply: NonEmptyText
     language: PreferredLanguage
@@ -283,17 +290,21 @@ class ChatResponse(AppModel):
     preview: RequestPreview | None = None
     existing_case: ExistingCase | None = None
     events: list[Event] = Field(default_factory=list)
+    messages: list[ChatMessage] = Field(default_factory=list)
+    attachments: list[AttachmentView] = Field(default_factory=list)
 
 
 class SupportCase(AppModel):
     case_id: NonEmptyText
     tracking_no: NonEmptyText
     customer_uid: NonEmptyText
+    draft_id: str | None = None
     order_id: NonEmptyText
     product: NonEmptyText
     issue_type: NonEmptyText
     summary: NonEmptyText
     customer_statement: NonEmptyText
+    requested_resolution: str | None = None
     status: CaseStatus
     policy_refs: list[str] = Field(default_factory=list)
     attachments: list[AttachmentView] = Field(default_factory=list)
@@ -313,6 +324,10 @@ class SubmissionRequest(AppModel):
 
 class CaseReplyRequest(AppModel):
     message: str = Field(min_length=1, max_length=4_000)
+
+
+class CaseCommentRequest(AppModel):
+    comment: str = Field(min_length=1, max_length=4_000)
 
 
 class StaffStatusUpdateRequest(AppModel):

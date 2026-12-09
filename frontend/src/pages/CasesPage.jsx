@@ -81,7 +81,7 @@ export default function CasesPage() {
       {!loading && !error && items.length === 0 && (
         <EmptyState
           title="No cases yet"
-          description="Start a request in Support."
+          description="A request appears after we verify your order and issue. Continue in Support if the assistant still needs those details."
           action={
             <Button onClick={() => navigate("/support")}>Go to Support</Button>
           }

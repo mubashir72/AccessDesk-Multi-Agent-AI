@@ -1,5 +1,6 @@
 import { Link } from "react-router"
 import { useAuth } from "../context/AuthContext"
+import { roleHome } from "../services/roleRouting"
 
 const features = [
   {
@@ -15,7 +16,7 @@ const features = [
   {
     icon: "03",
     title: "Stay in control",
-    text: "Review the complete request before submitting and follow every update with one tracking number.",
+    text: "Get a tracking number as soon as your issue is verified, then follow every update.",
   },
 ]
 
@@ -30,14 +31,13 @@ const steps = [
   ],
   [
     "Review and track",
-    "Confirm the preview, receive a tracking number, and follow staff updates.",
+    "Your request reaches a human reviewer automatically; follow their updates.",
   ],
 ]
 
 export default function HomePage() {
   const { role } = useAuth()
-  const primaryPath =
-    role === "staff" ? "/staff" : role === "customer" ? "/support" : "/login"
+  const primaryPath = roleHome(role)
   const primaryLabel = role ? "Open your workspace" : "Get started"
 
   return (
@@ -119,7 +119,7 @@ export default function HomePage() {
           </h2>
           <p className="mt-4 leading-7 text-slate-300 dark:text-stone-300">
             The assistant handles the conversation. Trusted backend rules handle
-            identity, evidence, confirmation, and duplicate prevention.
+            identity, evidence, reviewer permissions, and duplicate prevention.
           </p>
         </div>
         <ol className="space-y-5">

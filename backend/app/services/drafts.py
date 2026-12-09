@@ -7,10 +7,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import status
+from google.cloud.firestore_v1.base_query import FieldFilter
 from pydantic import ValidationError
 
 from app.errors import AppError
-from app.schemas import ChatMessage, Draft, DraftFields, DraftStage
+from app.schemas import CaseStatus, ChatMessage, Draft, DraftFields, DraftStage
 from app.services.orders import get_order
 
 
@@ -65,6 +66,51 @@ def get_draft(database: Any, draft_id: str, customer_uid: str) -> Draft:
     if draft.customer_uid != customer_uid:
         raise AppError(status.HTTP_404_NOT_FOUND, "draft_not_found", "Draft not found.")
     return draft
+
+
+def get_active_draft(database: Any, customer_uid: str) -> Draft | None:
+    """Find the customer's most recently updated unsubmitted draft."""
+
+    query = database.collection("drafts").where(
+        filter=FieldFilter("customerUid", "==", customer_uid)
+    )
+    drafts = [_draft_from_snapshot(snapshot) for snapshot in query.stream()]
+    active: list[Draft] = []
+    for draft in drafts:
+        if draft.stage == DraftStage.SUBMITTED:
+            continue
+        if draft.case_id:
+            case_snapshot = database.collection("cases").document(draft.case_id).get()
+            status_value = (case_snapshot.to_dict() or {}).get("status")
+            if status_value in {
+                CaseStatus.APPROVED.value,
+                CaseStatus.DECLINED.value,
+                CaseStatus.CLOSED.value,
+            }:
+                continue
+        active.append(draft)
+    return max(active, key=lambda draft: draft.updated_at, default=None)
+
+
+def list_draft_messages(database: Any, draft_id: str) -> list[ChatMessage]:
+    snapshots = (
+        database.collection("drafts")
+        .document(draft_id)
+        .collection("messages")
+        .stream()
+    )
+    try:
+        messages = [
+            ChatMessage.model_validate(snapshot.to_dict() or {})
+            for snapshot in snapshots
+        ]
+    except ValidationError as exc:
+        raise AppError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "draft_data_invalid",
+            "Draft data is temporarily unavailable.",
+        ) from exc
+    return sorted(messages, key=lambda item: (item.created_at, item.message_id))
 
 
 def update_draft_fields(

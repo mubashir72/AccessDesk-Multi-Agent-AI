@@ -41,4 +41,13 @@ test("normalizes backend case fields for the customer screen", () => {
   assert.equal(item.statement, "The product arrived cracked.")
   assert.equal(item.staffRequest, "Add another photo.")
   assert.deepEqual(item.evidence, ["damage.jpg"])
+  assert.equal(item.resolution, "Not provided")
+})
+
+test("normalizes a reviewer case's requested resolution", () => {
+  const item = normalizeCase({
+    caseId: "case-2",
+    requestedResolution: "replacement",
+  })
+  assert.equal(item.resolution, "replacement")
 })

@@ -1,6 +1,7 @@
 import { Navigate, createBrowserRouter, useLocation } from "react-router"
 import { useAuth } from "../context/AuthContext"
 import { safeReturnTo } from "../services/auth"
+import { roleHome } from "../services/roleRouting"
 import AppShell from "../components/shared/AppShell"
 import { Spinner } from "../components/ui"
 import AboutPage from "../pages/AboutPage"
@@ -28,10 +29,7 @@ function Guard({ role, children }) {
         replace
       />
     )
-  if (auth.role !== role)
-    return (
-      <Navigate to={auth.role === "staff" ? "/staff" : "/support"} replace />
-    )
+  if (auth.role !== role) return <Navigate to={roleHome(auth.role)} replace />
   return children
 }
 function GuestOnly({ children }) {
@@ -47,7 +45,7 @@ function GuestOnly({ children }) {
     const requested =
       auth.redirectReturnTo ||
       new URLSearchParams(location.search).get("returnTo")
-    const fallback = auth.role === "staff" ? "/staff" : "/support"
+    const fallback = roleHome(auth.role)
     const target = safeReturnTo(requested, fallback)
     return <Navigate to={target} replace />
   }
@@ -99,6 +97,14 @@ export const router = createBrowserRouter([
         element: (
           <Guard role="staff">
             <StaffPage />
+          </Guard>
+        ),
+      },
+      {
+        path: "review",
+        element: (
+          <Guard role="reviewer">
+            <StaffPage reviewerMode />
           </Guard>
         ),
       },

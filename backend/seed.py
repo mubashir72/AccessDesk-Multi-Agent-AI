@@ -53,6 +53,9 @@ DEMO_USERS = (
     DemoUser(
         "demo-staff-1", "Omar Siddiqui", "staff@demo.accessdesk.app", "staff", "en"
     ),
+    DemoUser(
+        "demo-reviewer-1", "Demo Reviewer", "reviewer@demo.accessdesk.app", "reviewer", "en"
+    ),
 )
 
 PRODUCTS = (
@@ -136,11 +139,25 @@ def _delete_demo_auth_users() -> None:
             continue
 
 
-def seed(settings: Settings, *, reset: bool) -> None:
-    if not settings.seed_user_password:
+def seed(settings: Settings, *, reset: bool, reviewer_only: bool = False) -> None:
+    if reset and reviewer_only:
+        raise ValueError("--reset and --reviewer-only cannot be used together.")
+    if not reviewer_only and not settings.seed_user_password:
         raise ValueError(
             "SEED_USER_PASSWORD must be set and contain at least 8 characters."
         )
+    if not settings.seed_reviewer_password:
+        raise ValueError(
+            "SEED_REVIEWER_PASSWORD must be set and contain at least 12 characters."
+        )
+    reviewer_password = settings.seed_reviewer_password.get_secret_value()
+    customer_password = (
+        settings.seed_user_password.get_secret_value()
+        if settings.seed_user_password
+        else None
+    )
+    if customer_password == reviewer_password:
+        raise ValueError("SEED_REVIEWER_PASSWORD must differ from SEED_USER_PASSWORD.")
 
     database = get_firestore_client(settings)
     firebase_app = get_firebase_app(settings)
@@ -149,8 +166,13 @@ def seed(settings: Settings, *, reset: bool) -> None:
         _delete_documents(APPLICATION_COLLECTIONS, database)
         _delete_demo_auth_users()
 
-    password = settings.seed_user_password.get_secret_value()
-    for demo_user in DEMO_USERS:
+    selected_users = (
+        tuple(user for user in DEMO_USERS if user.role == "reviewer")
+        if reviewer_only
+        else DEMO_USERS
+    )
+    for demo_user in selected_users:
+        password = reviewer_password if demo_user.role == "reviewer" else customer_password
         try:
             auth.get_user(demo_user.uid, app=firebase_app)
             auth.update_user(
@@ -190,8 +212,9 @@ def seed(settings: Settings, *, reset: bool) -> None:
             }
         )
 
-    for order in build_demo_orders():
-        database.collection("orders").document(order["orderId"]).set(order)
+    if not reviewer_only:
+        for order in build_demo_orders():
+            database.collection("orders").document(order["orderId"]).set(order)
 
 
 def parse_args() -> argparse.Namespace:
@@ -200,6 +223,11 @@ def parse_args() -> argparse.Namespace:
         "--reset",
         action="store_true",
         help="Delete all AccessDesk application documents and recreate demo data.",
+    )
+    parser.add_argument(
+        "--reviewer-only",
+        action="store_true",
+        help="Create or update only the reviewer demo account without touching orders.",
     )
     parser.add_argument(
         "--confirm-project",
@@ -218,13 +246,16 @@ def main() -> int:
         raise SystemExit("--confirm-project must exactly match FIREBASE_PROJECT_ID.")
 
     try:
-        seed(settings, reset=args.reset)
+        seed(settings, reset=args.reset, reviewer_only=args.reviewer_only)
     except (FirebaseUnavailableError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
 
-    print(
-        f"Seeded 4 fictional users and 20 fictional orders in {settings.firebase_project_id}."
+    description = (
+        "the fictional reviewer account"
+        if args.reviewer_only
+        else "5 fictional users and 20 fictional orders"
     )
+    print(f"Seeded {description} in {settings.firebase_project_id}.")
     return 0
 
 

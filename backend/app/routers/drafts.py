@@ -4,16 +4,23 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, UploadFile, status
 
+from app.agents.flow import restore_draft
 from app.auth import CustomerUser
 from app.config import Settings, get_settings
 from app.firebase import get_database
-from app.schemas import AttachmentView, Draft
+from app.schemas import AttachmentView, ChatResponse, Draft
 from app.services.attachments import save_attachment
-from app.services.drafts import get_draft
+from app.services.drafts import get_active_draft, get_draft
 
 router = APIRouter(prefix="/drafts", tags=["drafts"])
 Database = Annotated[Any, Depends(get_database)]
 AppSettings = Annotated[Settings, Depends(get_settings)]
+
+
+@router.get("/active", response_model=ChatResponse | None)
+def get_own_active_draft(user: CustomerUser, database: Database) -> ChatResponse | None:
+    draft = get_active_draft(database, user.uid)
+    return restore_draft(database, user, draft) if draft else None
 
 
 @router.get("/{draft_id}", response_model=Draft)

@@ -11,6 +11,7 @@ from app.main import create_app
 from tests.auth_helpers import (
     CUSTOMER_CLAIMS,
     OTHER_CUSTOMER_CLAIMS,
+    REVIEWER_CLAIMS,
     STAFF_CLAIMS,
 )
 from tests.fakes import FakeFirestore
@@ -38,6 +39,7 @@ def token_decoder(monkeypatch):
         claims_by_token = {
             "customer-token": CUSTOMER_CLAIMS,
             "staff-token": STAFF_CLAIMS,
+            "reviewer-token": REVIEWER_CLAIMS,
             "other-customer-token": OTHER_CUSTOMER_CLAIMS,
         }
         if token not in claims_by_token:

@@ -2,7 +2,7 @@
 
 ### Multi-agent AI customer support for small online stores
 
-AccessDesk turns informal customer complaints into complete, trackable support cases. A customer can describe a damaged delivery in English or Roman Urdu, and three focused AI agents help identify the order, explain the relevant replacement policy, collect missing evidence, and prepare a case for staff review.
+AccessDesk turns informal customer complaints into trackable support cases. A customer can describe a damaged delivery in English or Roman Urdu, and three focused AI agents help identify the order, explain the relevant replacement policy, and collect missing evidence for human review.
 
 > **Hackathon project:** Generative AI and Agentic AI · 1-day build  
 > All stores, customers, orders, policies, and examples in this project are fictional demo data.
@@ -16,7 +16,7 @@ AccessDesk automates the preparation and tracking of a support case while keepin
 ## What AccessDesk does
 
 - Understands informal complaints in English and Roman Urdu.
-- Keeps customer and staff workflows separated through backend authorization.
+- Keeps customer and reviewer workflows separated through backend authorization.
 - Provides welcoming public Home, About, and Contact pages before authentication.
 - Extracts the order number, issue, description, and requested resolution.
 - Verifies that the order belongs to the signed-in customer.
@@ -24,9 +24,9 @@ AccessDesk automates the preparation and tracking of a support case while keepin
 - Checks the exact seven-day replacement window in backend code.
 - Requests missing details or photo evidence one item at a time.
 - Detects an existing active case before creating another one.
-- Previews the complete request before submission.
-- Creates a case only after explicit customer confirmation.
-- Gives customers a tracking number and staff a review dashboard.
+- Creates a tracked case automatically once the customer's order and issue are verified.
+- Gives customers a tracking number and reviewers a private review dashboard.
+- Stores new evidence durably in Firestore instead of Render's ephemeral disk.
 
 ## Core principle: AI understands, the backend decides
 
@@ -37,22 +37,19 @@ AccessDesk uses AI for language understanding and communication—not for author
 | Understand English and Roman Urdu | Authenticates users and enforces roles |
 | Extract complaint details | Verifies order ownership |
 | Ask focused follow-up questions | Calculates dates and applies exact policy rules |
-| Explain retrieved policy passages | Validates required fields and confirmation |
+| Explain retrieved policy passages | Validates required fields before decisions |
 | Draft a factual case summary | Prevents duplicates and ensures idempotency |
 | Explain the next step | Writes cases and controls status transitions |
 
-The AI cannot approve a replacement, issue a refund, bypass a policy rule, or change a case status. Store staff always make the final decision.
+The AI cannot approve a replacement, issue a refund, bypass a policy rule, or change a case status. Human reviewers make the final decision.
 
 ## How it works
 
 1. The customer creates an account or signs in, then describes the problem.
 2. The **Customer Intake Agent** extracts complaint details, while the backend verifies the order and its owner.
-3. The **Policy Agent** retrieves relevant policy sections, explains them in the customer's language, and identifies missing information.
-4. The customer supplies any missing details and uploads evidence.
-5. The **Resolution Agent** checks for an existing case and prepares a request preview.
-6. The customer clicks **Confirm and Submit**.
-7. The backend validates the request and atomically creates one case with a tracking number such as `AD-2026-0001`.
-8. Staff review the evidence and decide whether to request more information, approve, or decline.
+3. Once the backend verifies the customer's order and meaningful issue details, it atomically creates one tracked case (for example `AD-2026-0001`) and puts it in the reviewer queue.
+4. The **Policy Agent** explains the policy and identifies missing information; the customer can add details and evidence to the same case.
+5. The **Resolution Agent** checks duplicates and prepares a preview. A reviewer can request more information, approve only when required evidence is present, or decline.
 
 ## The agent team
 
@@ -60,7 +57,7 @@ The AI cannot approve a replacement, issue a refund, bypass a policy rule, or ch
 | --- | --- | --- |
 | Customer Intake Agent | Detect language, extract details, ask one focused question, and draft a factual summary | `get_order_details`, `save_request_draft` |
 | Policy Agent | Retrieve policy passages, cite their IDs, explain requirements, and check completeness | `search_policy`, `check_request_completeness` |
-| Resolution Agent | Find existing cases, prepare the request preview, submit only after backend-confirmed consent, and report status | `find_existing_case`, guarded `create_support_case`, `get_case_status` |
+| Resolution Agent | Find existing cases, prepare a preview, and report status; only backend code creates the tracked case | `find_existing_case`, guarded `create_support_case`, `get_case_status` |
 
 A deterministic stage router runs only the agent needed for the current step. Agent memory is disabled, execution is capped, and durable workflow state lives in the database.
 
@@ -78,7 +75,7 @@ A deterministic stage router runs only the agent needed for the current step. Ag
 └──────────┬───────────┘       └──────────┬─────────────┘
            │                              │
            │ controlled agent stages      ├── Firestore
-           ▼                              └── Local attachments
+           ▼                              └── Firestore attachment chunks
 ┌──────────────────────┐
 │ CrewAI agents        │──────▶ Groq (`openai/gpt-oss-120b`)
 │ scoped tools only    │
@@ -99,11 +96,11 @@ other application data pass through FastAPI authorization and validation.
 | Agent orchestration | CrewAI with controlled sequential stages |
 | Language model | Groq `openai/gpt-oss-120b` |
 | Policy retrieval | Local BM25 with `rank_bm25` |
-| Attachments | Local backend storage with Firestore metadata |
+| Attachments | Firestore byte chunks and metadata (demo scale) |
 
 ## Demo scenarios
 
-- **Complete request:** a Roman Urdu complaint becomes a cited preview and one confirmed support case.
+- **Complete request:** a Roman Urdu complaint becomes a cited preview and one automatically tracked support case.
 - **Incomplete request:** the assistant asks for missing information and photo evidence.
 - **Repeated complaint:** the existing active case is returned instead of creating a duplicate.
 - **Outside policy window:** the rule is explained and the request is routed to staff without promising approval.
@@ -114,16 +111,16 @@ Example customer message:
 
 ## Safety and reliability
 
-- Firebase ID tokens and custom `customer` / `staff` role claims protect every route except `/health`.
+- Firebase ID tokens and custom `customer` / `staff` / `reviewer` role claims protect every route except `/health`.
 - Ownership checks prevent customers from accessing another customer's orders, drafts, cases, or files.
 - A Firestore transaction combines case creation, duplicate locking, idempotency, event logging, and tracking-number allocation.
-- The submit endpoint rejects requests without explicit confirmation.
+- Automatic case creation requires backend-verified order ownership and issue details. The legacy manual submit endpoint still requires confirmation.
 - Required information is validated outside the LLM.
 - Policy citations must be a subset of passages actually retrieved.
-- Uploaded files are limited to JPG, PNG, or PDF, up to 5 MB each and three per draft.
+- Uploaded files are limited to JPG, PNG, or PDF, up to 5 MB each and three per draft. New files are stored in bounded Firestore chunks; this is a demo-scale storage choice.
 - Rate limits and model failures preserve the draft and never show a false success.
 - Prompt-injection text is treated as untrusted customer data.
-- Staff actions follow a validated case-status state machine.
+- Reviewer actions follow a validated case-status state machine; approval requires replacement details and image evidence.
 
 ## Case lifecycle
 
@@ -133,7 +130,7 @@ Draft → Submitted → Under Review ─┬→ Needs Information → Under Revie
                                   └→ Declined → Closed
 ```
 
-Customers cannot change case status. Invalid transitions return `409 Conflict`.
+Customers cannot change case status. Invalid transitions return `409 Conflict`. Incomplete cases can be reviewed but cannot be approved until required evidence is present.
 
 ## Project structure
 
@@ -214,6 +211,7 @@ VITE_USE_MOCKS=false
 ```
 
 Keep service-account files and API keys out of version control.
+`UPLOAD_DIR` is used only for older local-file attachments; new uploads are stored in Firestore.
 
 In Firebase Console, configure **Authentication → Sign-in method** with:
 
@@ -262,7 +260,8 @@ leave the environment.
 
 ### 3. Seed Firebase demo data
 
-For a new, dedicated demo Firebase project, set `SEED_USER_PASSWORD` in `.env`
+For a new, dedicated demo Firebase project, set `SEED_USER_PASSWORD` and a
+different `SEED_REVIEWER_PASSWORD` in `.env`
 and run this once from `backend/`:
 
 ```powershell
@@ -277,6 +276,17 @@ configuration after seeding.
 Seeded demo accounts are marked email verified. If you seeded them before this
 change, run `python seed.py --confirm-project YOUR_FIREBASE_PROJECT_ID` without
 `--reset` to update the demo accounts and data.
+
+To provision only the fictional reviewer account without changing orders or
+other demo users, run from `backend/`:
+
+```powershell
+python seed.py --reviewer-only --confirm-project YOUR_FIREBASE_PROJECT_ID
+```
+
+Sign in with `reviewer@demo.accessdesk.app` and the privately configured
+`SEED_REVIEWER_PASSWORD`. Ordinary signup cannot assign the reviewer role. Sign
+out and back in after provisioning to receive a fresh Firebase ID token.
 
 To add an isolated fictional customer named Mubashir with four sample orders,
 run `python seed_mubashir.py --confirm-project YOUR_FIREBASE_PROJECT_ID` from
@@ -324,14 +334,16 @@ All routes require a Firebase Bearer token except `/health`.
 | `POST /auth/register` | New Firebase user | Enroll the authenticated identity as a customer |
 | `GET /orders` | Customer | List the customer's orders |
 | `POST /chat` | Customer | Run the agent needed for the current draft stage |
-| `POST /drafts/{id}/attachments` | Customer | Upload supporting evidence |
+| `POST /drafts/{id}/attachments` | Customer | Upload supporting evidence to Firestore |
+| `GET /drafts/active` | Customer | Restore the latest in-progress request |
 | `GET /drafts/{id}` | Customer | Return the draft and request preview |
-| `POST /drafts/{id}/submit` | Customer | Confirm and idempotently create or retrieve a case |
+| `POST /drafts/{id}/submit` | Customer | Legacy confirmation route; normal chat creates a case automatically |
 | `GET /cases` | Customer | List the customer's cases |
 | `POST /cases/{id}/reply` | Customer | Reply to a staff information request |
-| `GET /staff/cases` | Staff | Search and filter all cases |
-| `PATCH /staff/cases/{id}/status` | Staff | Apply a valid case transition |
-| `GET /files/{attachmentId}` | Owner or staff | Retrieve authorized evidence |
+| `GET /staff/cases` | Staff or reviewer | Search and filter all cases |
+| `PATCH /staff/cases/{id}/status` | Staff or reviewer | Apply a valid case transition |
+| `POST /staff/cases/{id}/comments` | Staff or reviewer | Record a review comment |
+| `GET /files/{attachmentId}` | Owner, staff, or reviewer | Retrieve authorized evidence |
 
 API errors use a consistent shape:
 
@@ -350,7 +362,7 @@ The evaluation set contains 15 labelled fictional complaints: six English, six R
 - missing-item detection;
 - policy-citation validity;
 - duplicate prevention under concurrent submission;
-- case creation only after confirmation;
+- case creation only after verified order ownership and meaningful issue details;
 - prompt-injection resistance;
 - authorization and ownership isolation.
 
@@ -399,10 +411,10 @@ python eval/run_eval.py --mode live
 ## Current project status
 
 The backend core features are implemented. It provides authenticated identity, orders,
-durable drafts, attachments, controlled Intake/Policy/Resolution agents, the
-stage-based `/chat` workflow, and idempotent customer case workflows. The
-frontend provides the shared design system, public pages, customer support and
-My Cases experiences, the staff review dashboard, and Firebase email/password,
+durable drafts, Firestore-backed attachments, controlled Intake/Policy/Resolution agents,
+the stage-based `/chat` workflow, and idempotent automatic case creation. The frontend
+provides the shared design system, public pages, customer support and My Cases,
+a reviewer-only Review page, a legacy staff dashboard, and Firebase email/password,
 email-link, and Google authentication. Mock
 evaluation is available without an API key; live Groq evaluation
 must be run separately with `LLM_MODE=live` and `GROQ_API_KEY` configured. See
@@ -412,7 +424,7 @@ must be run separately with `LLM_MODE=live` and `GROQ_API_KEY` configured. See
 
 - The demo focuses on damaged-product replacements for one fictional electronics store.
 - Policy retrieval uses local lexical BM25 search rather than semantic embeddings.
-- Attachments are stored locally and are not suitable for horizontally scaled production deployment.
+- New attachments use Firestore chunks to survive backend restarts. This is a demo-scale solution; large-scale media should use dedicated object storage. Older local-file attachments remain dependent on their original files.
 - Roman Urdu understanding depends on model quality and should be confirmed by the customer when critical fields are extracted.
 - Live Groq usage is subject to shared token and rate limits; mock mode is provided for development and backup demonstrations.
 - AccessDesk prepares requests and assists reviewers; it does not autonomously approve claims or issue payments.

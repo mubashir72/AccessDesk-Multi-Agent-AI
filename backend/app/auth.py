@@ -30,7 +30,7 @@ def _identity_from_claims(claims: dict[str, Any]) -> AuthenticatedUser:
     uid = claims.get("uid") or claims.get("sub")
     email = claims.get("email")
     role = claims.get("role")
-    if role not in {UserRole.CUSTOMER.value, UserRole.STAFF.value}:
+    if role not in {item.value for item in UserRole}:
         raise AppError(
             status.HTTP_403_FORBIDDEN,
             "role_required",
@@ -115,7 +115,7 @@ def require_customer(user: CurrentUser) -> AuthenticatedUser:
 
 
 def require_staff(user: CurrentUser) -> AuthenticatedUser:
-    if user.role != UserRole.STAFF:
+    if user.role not in {UserRole.STAFF, UserRole.REVIEWER}:
         raise AppError(
             status.HTTP_403_FORBIDDEN,
             "staff_required",

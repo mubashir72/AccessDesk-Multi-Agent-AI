@@ -100,6 +100,8 @@ def _validate_and_load_submission(
     transaction: Any,
     draft_reference: Any,
     customer_uid: str,
+    *,
+    automatic: bool = False,
 ) -> tuple[Draft, Any]:
     draft_snapshot = draft_reference.get(transaction=transaction)
     if not draft_snapshot.exists:
@@ -126,7 +128,7 @@ def _validate_and_load_submission(
         missing.append("issue type")
     if not fields.description or len(fields.description.strip()) < 10:
         missing.append("description")
-    if (
+    if not automatic and (
         not fields.requested_resolution
         or fields.requested_resolution.strip().lower() != "replacement"
     ):
@@ -147,7 +149,7 @@ def _validate_and_load_submission(
         ):
             has_image = True
             break
-    if not has_image:
+    if not automatic and not has_image:
         missing.append("image evidence")
 
     if missing:
@@ -166,10 +168,12 @@ def create_support_case(
     draft: Draft,
     idempotency_key: str,
     confirmed: bool,
+    *,
+    automatic: bool = False,
 ) -> SupportCase:
     """Create one case atomically or return the matching committed case."""
 
-    if not confirmed:
+    if not confirmed and not automatic:
         raise AppError(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "confirmation_required",
@@ -206,7 +210,11 @@ def create_support_case(
             )
 
         current_draft, order_data = _validate_and_load_submission(
-            database, transaction, draft_reference, draft.customer_uid
+            database,
+            transaction,
+            draft_reference,
+            draft.customer_uid,
+            automatic=automatic,
         )
         issue_type = current_draft.fields.issue_type or ""
         lock_reference = database.collection("case_locks").document(
@@ -239,7 +247,11 @@ def create_support_case(
             )
             transaction.update(
                 draft_reference,
-                {"stage": DraftStage.SUBMITTED.value, "updatedAt": now},
+                {
+                    **({} if automatic else {"stage": DraftStage.SUBMITTED.value}),
+                    "caseId": existing_case.case_id,
+                    "updatedAt": now,
+                },
             )
             return existing_case
 
@@ -262,6 +274,7 @@ def create_support_case(
             case_id=new_case_reference.id,
             tracking_no=tracking_number,
             customer_uid=draft.customer_uid,
+            draft_id=current_draft.draft_id,
             order_id=current_draft.order_id or "",
             product=str(order_data.get("product", "Unknown product")),
             issue_type=issue_type,
@@ -271,6 +284,7 @@ def create_support_case(
                 or current_draft.fields.description
                 or ""
             ),
+            requested_resolution=current_draft.fields.requested_resolution,
             status=CaseStatus.SUBMITTED,
             policy_refs=current_draft.policy_refs,
             attachment_ids=current_draft.attachment_ids,
@@ -314,8 +328,12 @@ def create_support_case(
                 "draftId": current_draft.draft_id,
                 "caseId": support_case.case_id,
                 "actor": "Customer",
-                "action": "confirmed submission",
-                "outcome": "Request confirmed",
+                "action": (
+                    "reported issue" if automatic else "confirmed submission"
+                ),
+                "outcome": (
+                    "Request sent for review" if automatic else "Request confirmed"
+                ),
                 "createdAt": now,
             },
         )
@@ -331,13 +349,49 @@ def create_support_case(
                 "createdAt": now + timedelta(microseconds=1),
             },
         )
-        transaction.update(
-            draft_reference,
-            {"stage": DraftStage.SUBMITTED.value, "updatedAt": now},
-        )
+        draft_updates: dict[str, Any] = {"caseId": support_case.case_id, "updatedAt": now}
+        if not automatic:
+            draft_updates["stage"] = DraftStage.SUBMITTED.value
+        transaction.update(draft_reference, draft_updates)
         return support_case
 
     return run_transaction(database, create_or_get)
+
+
+def sync_case_from_draft(database: Any, draft: Draft) -> None:
+    """Keep an automatically created case current as the assistant gathers details."""
+
+    if not draft.case_id:
+        return
+    case_reference = database.collection("cases").document(draft.case_id)
+
+    def sync(transaction: Any) -> None:
+        case = _read_case(transaction, case_reference, integrity_required=True)
+        if case.customer_uid != draft.customer_uid or case.order_id != draft.order_id:
+            raise AppError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "case_data_invalid",
+                "Case data is temporarily unavailable.",
+            )
+        if case.draft_id != draft.draft_id:
+            return
+        if case.status in {CaseStatus.APPROVED, CaseStatus.DECLINED, CaseStatus.CLOSED}:
+            return
+        transaction.update(
+            case_reference,
+            {
+                "summary": draft.summary or draft.fields.description or case.summary,
+                "customerStatement": (
+                    draft.fields.customer_statement or case.customer_statement
+                ),
+                "requestedResolution": draft.fields.requested_resolution,
+                "policyRefs": draft.policy_refs,
+                "attachmentIds": draft.attachment_ids,
+                "updatedAt": _now(),
+            },
+        )
+
+    run_transaction(database, sync)
 
 
 def _attachment_views(database: Any, case: SupportCase) -> list[AttachmentView]:
@@ -448,6 +502,43 @@ def update_case_status(
     def transition(transaction: Any) -> SupportCase:
         case = _read_case(transaction, case_reference)
         validate_staff_transition(case.status, target)
+        if target == CaseStatus.APPROVED:
+            missing: list[str] = []
+            order_snapshot = (
+                database.collection("orders")
+                .document(case.order_id)
+                .get(transaction=transaction)
+            )
+            order_data = order_snapshot.to_dict() or {}
+            if (
+                not order_snapshot.exists
+                or order_data.get("customerUid") != case.customer_uid
+                or order_data.get("status") != "Delivered"
+            ):
+                missing.append("delivered order")
+            if (case.requested_resolution or "").strip().casefold() != "replacement":
+                missing.append("replacement resolution")
+            if len(case.summary.strip()) < 10 or not case.issue_type.strip():
+                missing.append("issue details")
+            has_image = False
+            for attachment_id in case.attachment_ids:
+                attachment_snapshot = (
+                    database.collection("attachments")
+                    .document(attachment_id)
+                    .get(transaction=transaction)
+                )
+                attachment = attachment_snapshot.to_dict() or {}
+                if (
+                    attachment_snapshot.exists
+                    and attachment.get("ownerUid") == case.customer_uid
+                    and str(attachment.get("mime", "")).startswith("image/")
+                ):
+                    has_image = True
+                    break
+            if not has_image:
+                missing.append("image evidence")
+            if missing:
+                raise _incomplete_request(missing)
         now = _now()
         updates: dict[str, Any] = {
             "status": target.value,
@@ -489,6 +580,40 @@ def update_case_status(
         )
 
     return run_transaction(database, transition)
+
+
+def add_case_comment(
+    database: Any, case_id: str, *, reviewer_uid: str, comment: str
+) -> SupportCase:
+    cleaned = comment.strip()
+    if not 1 <= len(cleaned) <= 4_000:
+        raise AppError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_comment",
+            "Comment must contain between 1 and 4,000 characters.",
+        )
+    case_reference = database.collection("cases").document(case_id)
+
+    def persist(transaction: Any) -> None:
+        _read_case(transaction, case_reference)
+        now = _now()
+        event_reference = database.collection("events").document()
+        transaction.set(
+            event_reference,
+            {
+                "eventId": event_reference.id,
+                "caseId": case_id,
+                "actor": "Reviewer",
+                "actorUid": reviewer_uid,
+                "action": "added comment",
+                "outcome": cleaned,
+                "createdAt": now,
+            },
+        )
+        transaction.update(case_reference, {"updatedAt": now})
+
+    run_transaction(database, persist)
+    return get_case(database, case_id)
 
 
 def reply_to_case(

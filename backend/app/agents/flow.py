@@ -31,12 +31,18 @@ from app.schemas import (
     RequestPreview,
 )
 from app.services.attachments import list_draft_attachments
-from app.services.cases import find_existing_case
+from app.services.cases import (
+    create_support_case,
+    find_existing_case,
+    get_case,
+    sync_case_from_draft,
+)
 from app.services.checker import check_request_completeness
 from app.services.drafts import (
     add_message,
     create_draft,
     get_draft,
+    list_draft_messages,
     save_draft_progress,
 )
 from app.services.events import list_draft_events, log_event
@@ -178,6 +184,8 @@ def _respond(
     preview: RequestPreview | None = None,
     existing_case: ExistingCase | None = None,
 ) -> ChatResponse:
+    if existing_case is None and draft.case_id:
+        existing_case = _existing_view(get_case(database, draft.case_id))
     add_message(
         database,
         draft.draft_id,
@@ -187,6 +195,7 @@ def _respond(
     )
     return ChatResponse(
         draft_id=draft.draft_id,
+        order_id=draft.order_id,
         stage=draft.stage,
         reply=reply,
         language=language,
@@ -210,7 +219,7 @@ def _save(
     policy_refs: list[str] | None = None,
     summary: str | None = None,
 ) -> Draft:
-    return save_draft_progress(
+    saved = save_draft_progress(
         database,
         draft.draft_id,
         draft.customer_uid,
@@ -220,6 +229,67 @@ def _save(
         missing=missing,
         policy_refs=draft.policy_refs if policy_refs is None else policy_refs,
         summary=draft.summary if summary is None else summary,
+    )
+    sync_case_from_draft(database, saved)
+    return saved
+
+
+def _auto_case(database: Any, draft: Draft) -> Draft:
+    """Create a tracked request once the verified order and issue are known."""
+
+    if draft.case_id or not draft.order_id:
+        return draft
+    if not draft.fields.issue_type or len((draft.fields.description or "").strip()) < 10:
+        return draft
+    create_support_case(
+        database,
+        draft,
+        idempotency_key=f"automatic:{draft.draft_id}",
+        confirmed=False,
+        automatic=True,
+    )
+    return get_draft(database, draft.draft_id, draft.customer_uid)
+
+
+def restore_draft(database: Any, user: AuthenticatedUser, draft: Draft) -> ChatResponse:
+    """Reconstruct an in-progress request without advancing agents or writing data."""
+
+    order = get_order(database, draft.order_id, user.uid) if draft.order_id else None
+    attachments = _attachments(database, draft)
+    checked = _check(database, draft, order)
+    preview = None
+    if draft.stage == DraftStage.AWAIT_CONFIRM and order and not checked.missing:
+        preview = _preview(
+            draft,
+            order,
+            attachments,
+            draft.summary or draft.fields.description or "Support request",
+            checked.window,
+        )
+    return ChatResponse(
+        draft_id=draft.draft_id,
+        order_id=draft.order_id,
+        stage=draft.stage,
+        reply="Your saved request is ready. Continue where you left off.",
+        language=user.preferred_language,
+        fields=draft.fields,
+        checklist=_checklist([item.value for item in checked.missing]),
+        citations=_citations(draft.policy_refs),
+        preview=preview,
+        existing_case=(
+            _existing_view(get_case(database, draft.case_id)) if draft.case_id else None
+        ),
+        events=_events(database, draft.draft_id),
+        messages=list_draft_messages(database, draft.draft_id),
+        attachments=[
+            AttachmentView(
+                attachment_id=item.attachment_id,
+                filename=item.filename,
+                mime=item.mime,
+                size=item.size,
+            )
+            for item in attachments
+        ],
     )
 
 
@@ -277,6 +347,7 @@ def run_chat(
                 missing=[item.value for item in checked.missing],
                 summary=fields.description,
             )
+            draft = _auto_case(database, draft)
             log_event(
                 database,
                 actor="Intake Agent",
@@ -331,6 +402,7 @@ def run_chat(
                 missing=[item.value for item in checked.missing],
                 policy_refs=policy_result.citation_ids,
             )
+            draft = _auto_case(database, draft)
             log_event(
                 database,
                 actor="Policy Agent",
@@ -386,6 +458,7 @@ def run_chat(
                 missing=[item.value for item in checked.missing],
                 summary=fields.description,
             )
+            draft = _auto_case(database, draft)
             log_event(
                 database,
                 actor="Intake Agent",
@@ -441,12 +514,15 @@ def run_chat(
             existing = find_existing_case(database, order.order_id, issue_type)
             if existing is not None and existing.customer_uid != user.uid:
                 existing = None
+            same_draft_case = (
+                existing is not None and existing.case_id == draft.case_id
+            )
             resolution_result = run_resolution_agent(
                 settings,
                 draft=draft,
                 order=order,
                 language=language,
-                existing_case=existing is not None,
+                existing_case=existing is not None and not same_draft_case,
             )
             next_stage = DraftStage.SUBMITTED if existing else DraftStage.AWAIT_CONFIRM
             draft = _save(
@@ -470,7 +546,7 @@ def run_chat(
                 draft_id=draft.draft_id,
             )
             preview = None
-            if existing is None:
+            if existing is None or same_draft_case:
                 preview = _preview(
                     draft,
                     order,
@@ -482,7 +558,11 @@ def run_chat(
                 database,
                 draft,
                 language=language,
-                reply=resolution_result.next_step,
+                reply=(
+                    "Your request is with a reviewer. Track it in My Cases."
+                    if same_draft_case
+                    else resolution_result.next_step
+                ),
                 preview=preview,
                 existing_case=_existing_view(existing),
             )

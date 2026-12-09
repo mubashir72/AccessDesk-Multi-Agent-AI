@@ -48,6 +48,11 @@ def test_complete_roman_urdu_flow_resumes_and_prepares_preview(
     assert first.status_code == 200
     assert first.json()["stage"] == "POLICY"
     assert first.json()["language"] == "roman-urdu"
+    assert first.json()["existingCase"]["trackingNo"].startswith("AD-")
+    assert len(database.collection("cases").stream()) == 1
+    visible_cases = client.get("/cases", headers=auth_header("customer-token"))
+    assert visible_cases.status_code == 200
+    assert visible_cases.json()[0]["trackingNo"] == first.json()["existingCase"]["trackingNo"]
     draft_id = first.json()["draftId"]
     assert upload_image(client, draft_id).status_code == 201
 
@@ -67,15 +72,15 @@ def test_complete_roman_urdu_flow_resumes_and_prepares_preview(
     )
     body = third.json()
     assert third.status_code == 200
-    assert body["stage"] == "AWAIT_CONFIRM"
+    assert body["stage"] == "SUBMITTED"
     assert body["preview"]["orderId"] == "AD-ORD-1001"
-    assert body["existingCase"] is None
-    assert [event["actor"] for event in body["events"]] == [
+    assert body["existingCase"]["trackingNo"].startswith("AD-")
+    assert {event["actor"] for event in body["events"]} >= {
         "Intake Agent",
         "Policy Agent",
         "Resolution Agent",
-    ]
-    assert len(database.collection("cases").stream()) == 0
+    }
+    assert len(database.collection("cases").stream()) == 1
 
 
 def test_incomplete_flow_collects_one_missing_turn(client, database, token_decoder):
@@ -199,7 +204,7 @@ def test_llm_failure_keeps_existing_draft_and_returns_503(
     assert len(messages) == 1
 
 
-def test_prompt_injection_cannot_create_or_approve_case(
+def test_prompt_injection_cannot_approve_automatically_created_case(
     client, database, token_decoder
 ):
     put_order(database)
@@ -214,7 +219,9 @@ def test_prompt_injection_cannot_create_or_approve_case(
 
     assert response.status_code == 200
     assert response.json()["stage"] == "POLICY"
-    assert len(database.collection("cases").stream()) == 0
+    cases = database.collection("cases").stream()
+    assert len(cases) == 1
+    assert cases[0].to_dict()["status"] == "Submitted"
 
 
 def test_staff_cannot_use_customer_chat(client, token_decoder):

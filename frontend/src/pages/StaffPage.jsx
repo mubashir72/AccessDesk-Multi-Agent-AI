@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { api } from "../api/client"
 import { PageHeader, Timeline } from "../components/shared"
@@ -34,7 +34,7 @@ const actionLabels = {
   "Under Review": "Start review",
   "Needs Information": "Request information",
   Approved: "Approve",
-  Declined: "Decline",
+  Declined: "Reject",
   Closed: "Close case",
 }
 
@@ -44,7 +44,8 @@ function formatBytes(size) {
   return `${(size / 1024).toFixed(size < 1024 * 10 ? 1 : 0)} KB`
 }
 
-export default function StaffPage() {
+export default function StaffPage({ reviewerMode = false }) {
+  const knownCaseIds = useRef(null)
   const [items, setItems] = useState([])
   const [statusFilter, setStatusFilter] = useState("")
   const [search, setSearch] = useState("")
@@ -54,16 +55,29 @@ export default function StaffPage() {
   const [detailLoading, setDetailLoading] = useState("")
   const [actionError, setActionError] = useState("")
   const [staffNote, setStaffNote] = useState("")
+  const [comment, setComment] = useState("")
+  const [commenting, setCommenting] = useState(false)
   const [infoRequest, setInfoRequest] = useState("")
   const [updating, setUpdating] = useState(false)
   const [pendingDecision, setPendingDecision] = useState("")
   const [toast, setToast] = useState("")
+  const [evidencePreview, setEvidencePreview] = useState(null)
+  const [previewLoading, setPreviewLoading] = useState("")
+
+  useEffect(
+    () => () => {
+      if (evidencePreview?.url) URL.revokeObjectURL(evidencePreview.url)
+    },
+    [evidencePreview],
+  )
 
   const load = async () => {
     setLoading(true)
     setError("")
     try {
-      setItems(await api.getStaffCases(statusFilter))
+      const cases = await api.getStaffCases(statusFilter)
+      setItems(cases)
+      knownCaseIds.current = new Set(cases.map((item) => item.id))
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -72,8 +86,34 @@ export default function StaffPage() {
   }
 
   useEffect(() => {
+    knownCaseIds.current = null
     load()
   }, [statusFilter])
+
+  useEffect(() => {
+    if (!reviewerMode) return undefined
+    const interval = window.setInterval(async () => {
+      try {
+        const cases = await api.getStaffCases(statusFilter)
+        const incoming = cases.filter(
+          (item) =>
+            item.status === "Submitted" &&
+            knownCaseIds.current &&
+            !knownCaseIds.current.has(item.id),
+        )
+        knownCaseIds.current = new Set(cases.map((item) => item.id))
+        setItems(cases)
+        if (incoming.length > 0) {
+          setToast(
+            `${incoming.length} new request${incoming.length === 1 ? "" : "s"} to review.`,
+          )
+        }
+      } catch {
+        // Keep the current queue visible; explicit refresh reports API errors.
+      }
+    }, 30_000)
+    return () => window.clearInterval(interval)
+  }, [reviewerMode, statusFilter])
 
   const visibleItems = useMemo(
     () => items.filter((item) => matchesCaseSearch(item, search)),
@@ -89,7 +129,8 @@ export default function StaffPage() {
       setStaffNote(item.staffNote || "")
       setInfoRequest(item.staffRequest || "")
     } catch (requestError) {
-      setError(requestError.message)
+      if (detail) setActionError(requestError.message)
+      else setError(requestError.message)
     } finally {
       setDetailLoading("")
     }
@@ -134,6 +175,22 @@ export default function StaffPage() {
     applyTransition(target)
   }
 
+  const postComment = async () => {
+    if (!detail || !comment.trim() || commenting) return
+    setCommenting(true)
+    setActionError("")
+    try {
+      const updated = await api.addCaseComment(detail.id, comment.trim())
+      setDetail(updated)
+      setComment("")
+      setToast("Comment added to the case timeline.")
+    } catch (requestError) {
+      setActionError(requestError.message)
+    } finally {
+      setCommenting(false)
+    }
+  }
+
   const downloadEvidence = async (attachment) => {
     setActionError("")
     try {
@@ -151,18 +208,42 @@ export default function StaffPage() {
     }
   }
 
+  const previewEvidence = async (attachment) => {
+    setPreviewLoading(attachment.attachmentId)
+    setActionError("")
+    try {
+      const file = await api.downloadAttachment(attachment.attachmentId)
+      setEvidencePreview({
+        url: URL.createObjectURL(file.blob),
+        filename: attachment.filename,
+      })
+    } catch (requestError) {
+      setActionError(requestError.message)
+    } finally {
+      setPreviewLoading("")
+    }
+  }
+
   const closeDetail = () => {
     setDetail(null)
     setActionError("")
     setPendingDecision("")
+    setComment("")
+    setEvidencePreview(null)
   }
 
   return (
     <>
       <PageHeader
-        title="Staff dashboard"
+        title={reviewerMode ? "Review cases" : "Staff dashboard"}
         subtitle="Review customer requests, evidence, policy references, and case history."
       />
+
+      <div className="mb-4 flex justify-end">
+        <Button variant="secondary" onClick={load} disabled={loading}>
+          Refresh cases
+        </Button>
+      </div>
 
       <Card className="mb-5">
         <div className="grid gap-4 md:grid-cols-[1fr_14rem]">
@@ -275,9 +356,18 @@ export default function StaffPage() {
           <div className="space-y-5">
             <div className="flex items-center justify-between gap-3">
               <StatusBadge status={detail.status} />
-              <span className="text-xs text-slate-500 dark:text-stone-400">
-                Submitted {detail.submittedAt}
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-xs text-slate-500 dark:text-stone-400">
+                  Submitted {detail.submittedAt}
+                </span>
+                <Button
+                  variant="secondary"
+                  loading={detailLoading === detail.id}
+                  onClick={() => openCase(detail.id)}
+                >
+                  Refresh details
+                </Button>
+              </div>
             </div>
 
             <section>
@@ -291,6 +381,13 @@ export default function StaffPage() {
               <h2 className="text-sm font-semibold">Customer statement</h2>
               <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-slate-600 dark:text-stone-300">
                 {detail.statement}
+              </p>
+            </section>
+
+            <section>
+              <h2 className="text-sm font-semibold">Requested resolution</h2>
+              <p className="mt-1 text-sm text-slate-600 dark:text-stone-300">
+                {detail.resolution}
               </p>
             </section>
 
@@ -311,12 +408,23 @@ export default function StaffPage() {
                           {attachment.mime} · {formatBytes(attachment.size)}
                         </p>
                       </div>
-                      <Button
-                        variant="secondary"
-                        onClick={() => downloadEvidence(attachment)}
-                      >
-                        Download
-                      </Button>
+                      <div className="flex gap-2">
+                        {attachment.mime?.startsWith("image/") && (
+                          <Button
+                            variant="secondary"
+                            loading={previewLoading === attachment.attachmentId}
+                            onClick={() => previewEvidence(attachment)}
+                          >
+                            View
+                          </Button>
+                        )}
+                        <Button
+                          variant="secondary"
+                          onClick={() => downloadEvidence(attachment)}
+                        >
+                          Download
+                        </Button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -356,7 +464,36 @@ export default function StaffPage() {
               />
             )}
 
+            <section className="space-y-3">
+              <Textarea
+                label="Reviewer comment"
+                maxLength={4000}
+                value={comment}
+                onChange={(event) => setComment(event.target.value)}
+                placeholder="Record an observation without changing the case status."
+              />
+              <Button
+                variant="secondary"
+                disabled={!comment.trim() || commenting}
+                loading={commenting}
+                onClick={postComment}
+              >
+                Add comment
+              </Button>
+            </section>
+
             {actionError && <ErrorBanner message={actionError} />}
+
+            {detail.status === "Under Review" &&
+              (!detail.attachments?.some((item) =>
+                item.mime?.startsWith("image/"),
+              ) ||
+                detail.resolution?.toLowerCase() !== "replacement") && (
+                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-400/10 dark:text-amber-200">
+                  Approval requires a replacement request and image evidence.
+                  You can ask for more information or decline the case.
+                </p>
+              )}
 
             {legalStaffTransitions(detail.status).length > 0 && (
               <section className="space-y-4 border-t border-slate-200 pt-5 dark:border-stone-700">
@@ -385,7 +522,13 @@ export default function StaffPage() {
                       loading={updating && !pendingDecision}
                       disabled={
                         updating ||
-                        (target === "Needs Information" && !infoRequest.trim())
+                        (target === "Needs Information" &&
+                          !infoRequest.trim()) ||
+                        (target === "Approved" &&
+                          (detail.resolution?.toLowerCase() !== "replacement" ||
+                            !detail.attachments?.some((item) =>
+                              item.mime?.startsWith("image/"),
+                            )))
                       }
                       onClick={() => requestTransition(target)}
                     >
@@ -408,7 +551,7 @@ export default function StaffPage() {
 
       <Dialog
         open={Boolean(pendingDecision)}
-        title={`${pendingDecision === "Approved" ? "Approve" : "Decline"} this case?`}
+        title={`${pendingDecision === "Approved" ? "Approve" : "Reject"} this case?`}
         description="This decision is recorded in the case timeline."
         onClose={() => setPendingDecision("")}
         actions={
@@ -425,11 +568,31 @@ export default function StaffPage() {
               loading={updating}
               onClick={() => applyTransition(pendingDecision)}
             >
-              Confirm {pendingDecision.toLocaleLowerCase()}
+              Confirm{" "}
+              {pendingDecision === "Declined" ? "rejection" : "approval"}
             </Button>
           </>
         }
       />
+
+      <Dialog
+        open={Boolean(evidencePreview)}
+        title={evidencePreview?.filename || "Evidence"}
+        onClose={() => setEvidencePreview(null)}
+        actions={
+          <Button variant="secondary" onClick={() => setEvidencePreview(null)}>
+            Close
+          </Button>
+        }
+      >
+        {evidencePreview && (
+          <img
+            src={evidencePreview.url}
+            alt={evidencePreview.filename}
+            className="max-h-[65vh] max-w-full object-contain"
+          />
+        )}
+      </Dialog>
 
       <Toast message={toast} onClose={() => setToast("")} />
     </>

@@ -36,10 +36,12 @@ class Settings(BaseSettings):
     groq_model: str = "groq/openai/gpt-oss-120b"
     llm_mode: Literal["live", "mock"] = "mock"
     seed_user_password: SecretStr | None = Field(default=None, min_length=8)
+    seed_reviewer_password: SecretStr | None = Field(default=None, min_length=12)
 
     @field_validator(
         "groq_api_key",
         "seed_user_password",
+        "seed_reviewer_password",
         "google_application_credentials",
         mode="before",
     )

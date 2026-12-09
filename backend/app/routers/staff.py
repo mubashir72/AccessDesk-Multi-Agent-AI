@@ -6,8 +6,18 @@ from fastapi import APIRouter, Depends, Query
 
 from app.auth import StaffUser
 from app.firebase import get_database
-from app.schemas import CaseStatus, StaffStatusUpdateRequest, SupportCase
-from app.services.cases import get_case, list_cases, update_case_status
+from app.schemas import (
+    CaseCommentRequest,
+    CaseStatus,
+    StaffStatusUpdateRequest,
+    SupportCase,
+)
+from app.services.cases import (
+    add_case_comment,
+    get_case,
+    list_cases,
+    update_case_status,
+)
 
 router = APIRouter(prefix="/staff/cases", tags=["staff cases"])
 Database = Annotated[Any, Depends(get_database)]
@@ -47,4 +57,16 @@ def change_case_status(
         staff_uid=user.uid,
         note=payload.note,
         info_request=payload.info_request,
+    )
+
+
+@router.post("/{case_id}/comments", response_model=SupportCase)
+def comment_on_case(
+    case_id: str,
+    payload: CaseCommentRequest,
+    user: StaffUser,
+    database: Database,
+) -> SupportCase:
+    return add_case_comment(
+        database, case_id, reviewer_uid=user.uid, comment=payload.comment
     )

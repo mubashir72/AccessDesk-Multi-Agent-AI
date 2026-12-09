@@ -91,6 +91,8 @@ export default function AppShell() {
         <NavItem to="/support">Support</NavItem>
         <NavItem to="/cases">My cases</NavItem>
       </>
+    ) : role === "reviewer" ? (
+      <NavItem to="/review">Review cases</NavItem>
     ) : role === "staff" ? (
       <NavItem to="/staff">Dashboard</NavItem>
     ) : null
